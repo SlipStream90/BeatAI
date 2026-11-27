@@ -1,0 +1,8 @@
+# Keep LF line endings in the repo and in every checkout.
+* text=auto eol=lf
+
+*.wav binary
+*.mp3 binary
+*.ogg binary
+*.flac binary
+*.task binary

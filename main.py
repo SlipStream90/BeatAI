@@ -1,6 +1,6 @@
 """Beat Shabber AI — webcam Beat Saber clone (Computer Vision demo).
 
-Run:  python main.py   (Python 3.11, see requirements.txt)
+Run:  python main.py   (Python 3.11 - 3.15, see requirements.txt)
 """
 import os
 import sys

@@ -12,7 +12,7 @@ SUPPORTED_EXTS = (".mp3", ".wav", ".ogg", ".flac")
 def list_songs():
     try:
         files = sorted(f for f in os.listdir(SONGS_DIR)
-                       if f.lower().endswith(SUPPORTED_EXTS))
+                       if f.lower().endswith(SUPPORTED_EXTS) and not f.startswith("_"))
     except OSError:
         files = []
     return [os.path.join(SONGS_DIR, f) for f in files]
@@ -61,12 +61,20 @@ def ensure_song():
     return [demo]
 
 
+def _cache_is_fresh(cache, song_path):
+    """True if the cache exists and is not older than the song it describes."""
+    try:
+        return os.path.getmtime(cache) >= os.path.getmtime(song_path)
+    except OSError:
+        return False
+
+
 def get_beat_times(song_path):
     """Beat times in seconds, cached to <song>.beats.json next to the song."""
     cache = song_path + CACHE_SUFFIX
-    if os.path.exists(cache):
+    if _cache_is_fresh(cache, song_path):
         try:
-            with open(cache, "r") as f:
+            with open(cache, "r", encoding="utf-8") as f:
                 data = json.load(f)
             times = [float(t) for t in data.get("beats", [])]
             if times:
@@ -86,7 +94,7 @@ def get_beat_times(song_path):
         times = [i * 0.5 for i in range(int(dur / 0.5))]
     times = [float(t) for t in times]
     try:
-        with open(cache, "w") as f:
+        with open(cache, "w", encoding="utf-8") as f:
             json.dump({"tempo": tempo, "beats": times}, f)
     except Exception:
         pass

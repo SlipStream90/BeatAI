@@ -12,6 +12,9 @@ songs/_test_*
 highscores.json
 results.csv
 
+# Downloaded model bundle (see README)
+hand_landmarker.task
+
 # OS / editors
 .DS_Store
 Thumbs.db

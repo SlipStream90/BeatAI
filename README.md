@@ -14,13 +14,23 @@ Swing the matching-colour saber **along the arrow** while the block is in its hi
 
 ## Stack
 
-Python 3.11 · pygame · opencv-python · numpy · librosa · mediapipe 0.10.14 · soundfile · scipy
+Python 3.11 – 3.15 · pygame (pygame-ce on 3.14+) · opencv-contrib-python · numpy · librosa · mediapipe · soundfile · scipy
 
 ## Setup
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
+
+**Hand model (Python 3.13+ only).** Newer MediaPipe releases need the model bundle next to `tracking.py`
+(Python 3.11 / 3.12 use mediapipe 0.10.14, which ships with it built in):
+
+```bash
+curl -L -o hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+```
+
+Without it the game still runs; press **M** to play with the mouse.
+If you previously installed `opencv-python` for this project, a fresh virtual environment avoids two OpenCV builds clashing.
 
 Drop any `.mp3` / `.wav` into `songs/` (optional — a 60 s 120 BPM click track is auto-generated if the folder is empty).
 
@@ -37,13 +47,18 @@ python test_core.py   # headless tests (no camera/window needed)
 |---|---|
 | ENTER / SPACE | Start song · back to menu |
 | ↑ / ↓ | Select song |
+| P / SPACE | Pause / resume during a song (also pauses when the window loses focus) |
+| R | Restart the song · retry from the results screen |
+| + / − | Music volume |
+| F / F11 | Fullscreen |
+| F5 | Rescan `songs/` from the menu |
 | C | Toggle AI tracking ↔ CLASSIC colour-blob |
 | M | Mouse fallback (blue saber) — always playable, camera or not |
 | K | Calibration screen (live landmarks / blob mask, HSV tuning) |
-| W/S + ←/→ | Select / adjust HSV thresholds (CLASSIC calibration) |
+| W/S + ←/→ | Select / adjust HSV thresholds (CLASSIC calibration, SHIFT = steps of 10) |
 | D | Debug overlay: FPS + camera picture-in-picture |
 | Q | Abort song to menu |
-| ESC | Quit (camera released, pygame exits cleanly) |
+| ESC | Back to menu · quit from the menu (camera released, pygame exits cleanly) |
 
 ## Tracking modes
 
@@ -53,13 +68,14 @@ python test_core.py   # headless tests (no camera/window needed)
 
 ## Beat sync
 
-`librosa.beat.beat_track` extracts beat times before play (cached to `songs/<file>.beats.json`).
+`librosa.beat.beat_track` extracts beat times before play (cached to `songs/<file>.beats.json`, rebuilt if the song file is newer).
 Audio plays via `pygame.mixer.music`; the game clock syncs to `get_pos()`.
 Blocks spawn at `beat_time − 1.2 s` and arrive on the beat; every 4th beat spawns a red+blue pair.
 
 ## Results & report data
 
-- End screen: score, accuracy, max combo, **TRACKING-LOSS %** (frames with no hand/blob ÷ total).
+- End screen: rank (S–D), score, accuracy, max combo, **TRACKING-LOSS %** (frames with no hand/blob ÷ total; n/a in mouse mode).
+- The menu shows the best saved score for each song. Switching tracking mode mid-song restarts the loss count.
 - `highscores.json` — top-20 scores.
 - `results.csv` — `{mode, accuracy, tracking_loss_pct}` appended per song, for the AI-vs-CLASSIC report comparison.
 
@@ -71,7 +87,7 @@ game.py        pygame loop: menu / calibration / play / end, hit judging, FX
 tracking.py    threaded webcam tracking (AI / CLASSIC), normalised coords
 beats.py       beat detection + click-track fallback + JSON cache
 core.py        pure gameplay math (segment∩rect, swipe angle, scoring) — headless-testable
-test_core.py   beat-count (~120 ±10%) + 4 hand-written hit cases
+test_core.py   beat-count (~120 ±10%), cache invalidation + 4 hand-written hit cases
 songs/         drop .mp3/.wav here
 ```
 

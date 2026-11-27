@@ -39,6 +39,25 @@ def test_beat_detection():
     print("PASS beat detection (~120 beats, 0.5 s spacing)")
 
 
+def test_stale_cache_ignored():
+    song = TMP_WAV
+    cache = song + beats.CACHE_SUFFIX
+    try:
+        beats.generate_click_track(song, bpm=120.0, seconds=5.0)
+        with open(cache, "w", encoding="utf-8") as f:
+            f.write('{"tempo": 1, "beats": [99.0]}')
+        assert beats.get_beat_times(song)[0] == [99.0], "fresh cache should be used"
+        old = os.path.getmtime(song) - 60
+        os.utime(cache, (old, old))
+        assert beats.get_beat_times(song)[0] != [99.0], "stale cache should be rebuilt"
+        assert song not in beats.list_songs(), "_ prefixed files must stay hidden"
+    finally:
+        for p in (song, cache):
+            if os.path.exists(p):
+                os.remove(p)
+    print("PASS beat cache invalidation")
+
+
 def swipe(p0, p1, speed, color, arrow):
     return core.classify_cut(p0, p1, speed, color, RECT, "blue", arrow)
 
@@ -87,6 +106,7 @@ def test_scoring_helpers():
 
 if __name__ == "__main__":
     test_beat_detection()
+    test_stale_cache_ignored()
     test_hit()
     test_miss()
     test_wrong_direction()
