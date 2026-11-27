@@ -9,6 +9,7 @@ Blocks fly from the screen's vanishing point toward 4 lanes and land exactly on 
 Swing the matching-colour saber **along the arrow** while the block is in its hit window:
 
 - **Left hand → RED saber, Right hand → BLUE saber** (MediaPipe handedness)
+- In CLASSIC and MOUSE modes the single saber cuts both colours (direction still matters)
 - Good cut: +100 × combo multiplier (×1 → ×2 @4 → ×4 @8 → ×8 @16)
 - Wrong colour or wrong swipe direction = bad cut · unhit block = miss (resets combo)
 
@@ -53,7 +54,7 @@ python test_core.py   # headless tests (no camera/window needed)
 | F / F11 | Fullscreen |
 | F5 | Rescan `songs/` from the menu |
 | C | Toggle AI tracking ↔ CLASSIC colour-blob |
-| M | Mouse fallback (blue saber) — always playable, camera or not |
+| M | Mouse fallback (one saber, both colours) — always playable, camera or not |
 | K | Calibration screen (live landmarks / blob mask, HSV tuning) |
 | W/S + ←/→ | Select / adjust HSV thresholds (CLASSIC calibration, SHIFT = steps of 10) |
 | D | Debug overlay: FPS + camera picture-in-picture |
@@ -63,8 +64,8 @@ python test_core.py   # headless tests (no camera/window needed)
 ## Tracking modes
 
 - **AI** (default): MediaPipe Hands, 2 hands, `model_complexity=0`. Saber = wrist (landmark 0) → index fingertip (landmark 8), extended 1.5×, EMA-smoothed (α=0.5). Capture + tracking run in a background thread; the render loop never blocks.
-- **CLASSIC**: HSV colour-blob tracking (largest contour centroid = saber tip, one saber). Tune the range on the calibration screen.
-- **MOUSE**: mouse drives the blue saber. Auto-engaged with an on-screen message if the camera fails.
+- **CLASSIC**: HSV colour-blob tracking (largest contour centroid = saber tip, one saber that cuts both colours). Tune the range on the calibration screen.
+- **MOUSE**: mouse drives a single saber that cuts both colours. Auto-engaged with an on-screen message if the camera fails.
 
 ## Beat sync
 
@@ -77,7 +78,7 @@ Blocks spawn at `beat_time − 1.2 s` and arrive on the beat; every 4th beat spa
 - End screen: rank (S–D), score, accuracy, max combo, **TRACKING-LOSS %** (frames with no hand/blob ÷ total; n/a in mouse mode).
 - The menu shows the best saved score for each song. Switching tracking mode mid-song restarts the loss count.
 - `highscores.json` — top-20 scores.
-- `results.csv` — `{mode, accuracy, tracking_loss_pct}` appended per song, for the AI-vs-CLASSIC report comparison.
+- `results.csv` — `{mode, accuracy, tracking_loss_pct}` appended per song, for the AI-vs-CLASSIC report comparison. CLASSIC rows logged before the single saber could cut both colours are not comparable with newer ones.
 
 ## Project layout
 

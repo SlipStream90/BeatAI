@@ -31,6 +31,7 @@ WARN = (255, 125, 125)
 
 ARROWS = ["up", "down", "left", "right"]
 COLORS = ["red", "blue"]
+SINGLE_SABER_MODES = ("MOUSE", "CLASSIC")  # one saber, cuts both colours
 
 TRAIL_LEN = 8
 MENU_ROWS = 5
@@ -391,11 +392,14 @@ class Game:
     def judge_block(self, block, rect):
         """Judge one hittable block against both sabers. Returns True if consumed."""
         results = {}
+        single = self.mode in SINGLE_SABER_MODES
         for color in COLORS:
             s = self.sabers[color]
             if s["found"] and s["tip"] is not None and s["prev"] is not None:
-                results[color] = core.classify_cut(
-                    s["prev"], s["tip"], s["speed"], color,
+                # A lone saber counts as whatever colour the block is.
+                cut_as = block["color"] if single else color
+                results[cut_as] = core.classify_cut(
+                    s["prev"], s["tip"], s["speed"], cut_as,
                     rect, block["color"], block["arrow"])
         if not results:
             return False
@@ -702,9 +706,9 @@ class Game:
         self.blit_center(self.small,
                          "C AI/CLASSIC   M mouse   F fullscreen   +/- volume   "
                          "F5 rescan songs   D debug", H - 56, DIM)
-        self.blit_center(self.small,
-                         "Left hand = RED, right hand = BLUE. Swipe along the arrow.",
-                         H - 30, DIM)
+        hint = ("One saber cuts both colours." if self.mode in SINGLE_SABER_MODES
+                else "Left hand = RED, right hand = BLUE.")
+        self.blit_center(self.small, hint + " Swipe along the arrow.", H - 30, DIM)
 
     def draw_calibration(self, st):
         self.screen.fill(BG)
