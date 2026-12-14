@@ -5,9 +5,11 @@ All camera/tracking code is wrapped in try/except; on failure the tracker
 reports camera_ok=False and the game auto-switches to mouse mode.
 Coordinates are NORMALISED (0..1, mirrored) so the game can scale to any window.
 """
+import hashlib
 import os
 import threading
 import time
+import urllib.request
 
 import numpy as np
 
@@ -15,12 +17,22 @@ CAM_W, CAM_H = 640, 360
 EMA_ALPHA = 0.5
 PREVIEW_W, PREVIEW_H = 426, 240  # camera preview kept for PiP / calibration
 CAMERA_TIMEOUT = 2.0  # seconds without a frame before the camera counts as dead
+CAMERA_RETRY = 2.0  # pause between attempts to (re)open the camera
+CAMERA_INDICES = (0, 1)
+WARMUP_TIMEOUT = 3.0  # auto-exposure may need a few seconds after opening
+BLACK_LEVEL = 10.0  # mean brightness (0..255) below which a frame counts as black
+BLACK_TIMEOUT = 3.0  # seconds of black frames before the player is told
+BLACK_MESSAGE = "Camera image is black: check the privacy shutter/switch or lens cover"
 
 # Default HSV range for CLASSIC blob mode (tune on calibration screen).
 DEFAULT_HSV_LOW = [90, 80, 80]
 DEFAULT_HSV_HIGH = [130, 255, 255]
 
 MODEL_FILENAME = "hand_landmarker.task"  # Tasks-API hand model (newer mediapipe)
+MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
+             "hand_landmarker/float16/1/hand_landmarker.task")
+MODEL_SHA256 = "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
+MODEL_RETRY = 15.0  # pause after a failed hand-tracker initialisation
 
 
 def _find_hand_model():
@@ -34,6 +46,20 @@ def _find_hand_model():
         if os.path.exists(c):
             return c
     return None
+
+
+def _download_hand_model():
+    """Fetch the official model bundle next to this file and return its path."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), MODEL_FILENAME)
+    with urllib.request.urlopen(MODEL_URL, timeout=20) as resp:
+        data = resp.read()
+    if hashlib.sha256(data).hexdigest() != MODEL_SHA256:
+        raise RuntimeError("downloaded hand model failed its checksum")
+    part = path + ".part"
+    with open(part, "wb") as f:
+        f.write(data)
+    os.replace(part, path)  # never leave a half-written model behind
+    return path
 
 
 class _NS:
@@ -85,46 +111,92 @@ class _TasksHands:
             pass
 
 
-def _open_camera():
-    """Open the webcam, verifying it actually delivers frames.
+def _is_black(frame):
+    return float(frame.mean()) < BLACK_LEVEL
 
-    On Windows the default MSMF backend can report isOpened() == True
-    while never delivering a frame; DirectShow (CAP_DSHOW) is tried
-    first there. Returns an opened capture, or None.
+
+def _crop_16_9(frame):
+    """Centre-crop to 16:9 so resizing to CAM_W x CAM_H does not squash hands."""
+    h, w = frame.shape[:2]
+    if h * 16 > w * 9:
+        new_h = w * 9 // 16
+        top = (h - new_h) // 2
+        return frame[top:top + new_h]
+    new_w = h * 16 // 9
+    left = (w - new_w) // 2
+    return frame[:, left:left + new_w]
+
+
+def _release(cap):
+    try:
+        cap.release()
+    except Exception:
+        pass
+
+
+def _probe(index, backend):
+    """Open one camera/backend pair.
+
+    Returns (capture or None, got_picture). isOpened() alone proves nothing:
+    a backend can open yet deliver no frames, or only black ones. The capture
+    resolution is left at the driver default because forcing one makes some
+    webcams drop most of their frames.
     """
     import cv2
-    makers = []
-    if os.name == "nt" and hasattr(cv2, "CAP_DSHOW"):
-        makers.append(lambda: cv2.VideoCapture(0, cv2.CAP_DSHOW))
-    makers.append(lambda: cv2.VideoCapture(0))
-    for make in makers:
-        try:
-            cap = make()
-        except Exception:
-            continue
-        if cap is None:
-            continue
-        try:
-            if not cap.isOpened():
-                cap.release()
-                continue
-            try:
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAM_W)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAM_H)
-            except Exception:
-                pass
-            # Some webcams drop the first few frames while warming up.
-            for _attempt in range(10):
-                ok, _ = cap.read()
-                if ok:
-                    return cap
+    cap = None
+    try:
+        cap = cv2.VideoCapture(index, backend)
+        if not cap.isOpened():
+            _release(cap)
+            return None, False
+        got_frame = False
+        deadline = time.monotonic() + WARMUP_TIMEOUT
+        while time.monotonic() < deadline:
+            ok, frame = cap.read()
+            if ok and frame is not None:
+                got_frame = True
+                if not _is_black(frame):
+                    return cap, True
+            else:
                 time.sleep(0.05)
-            cap.release()
-        except Exception:
-            try:
-                cap.release()
-            except Exception:
-                pass
+        if got_frame:
+            return cap, False
+    except Exception:
+        pass
+    if cap is not None:
+        _release(cap)
+    return None, False
+
+
+def _open_camera():
+    """Open the first webcam that shows a picture, else one that delivers black
+    frames (covered lens), else return None.
+
+    On Windows MSMF is tried before DirectShow: on some laptops DirectShow
+    only delivers black frames at about 1 FPS from a working camera.
+    """
+    import cv2
+    try:  # one warning per failed read would bury the console
+        cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
+    except Exception:
+        pass
+    if os.name == "nt":
+        backends = [cv2.CAP_MSMF, cv2.CAP_DSHOW]
+    else:
+        backends = [cv2.CAP_ANY]
+    black = None  # first (index, backend) that delivered only black frames
+    for index in CAMERA_INDICES:
+        for backend in backends:
+            cap, got_picture = _probe(index, backend)
+            if cap is None:
+                continue
+            if got_picture:
+                return cap
+            _release(cap)
+            if black is None:
+                black = (index, backend)
+    if black is not None:
+        return _probe(*black)[0]
     return None
 
 
@@ -206,31 +278,12 @@ class Tracker:
                 self.message = "OpenCV import failed: %s (press M for mouse)" % e
             return
         cap = None
-        try:
-            cap = _open_camera()
-            if cap is None or not cap.isOpened():
-                with self.lock:
-                    self.camera_ok = False
-                    self.message = "No camera found — mouse mode (M)"
-                return
-            with self.lock:
-                self.camera_ok = True
-                self.message = ""
-        except Exception as e:
-            with self.lock:
-                self.camera_ok = False
-                self.message = "Camera error: %s (press M for mouse)" % e
-            return
-
         hands = None
-        try:
-            if self.mode != "MOUSE":
-                hands = self._init_hands()
-        except Exception:
-            hands = None
-
         ema = {"red": None, "blue": None}
         hands_retry_at = 0.0  # throttle for hand-tracker (re)initialisation
+        camera_retry_at = 0.0
+        black_since = None
+        just_opened = False
         last_mode = self.mode
         last_frame_at = time.monotonic()
         while self.running:
@@ -238,36 +291,68 @@ class Tracker:
                 mode = self.mode
                 if mode != last_mode:
                     ema = {"red": None, "blue": None}
+                    if last_mode == "MOUSE":
+                        camera_retry_at = 0.0  # retry a lost camera at once
+                        if cap is None:
+                            with self.lock:
+                                self.message = ""
                     last_mode = mode
                     last_frame_at = time.monotonic()
                 if mode == "MOUSE":
                     time.sleep(0.05)
                     continue
+                if cap is None:
+                    if time.monotonic() < camera_retry_at:
+                        time.sleep(0.05)
+                        continue
+                    cap = _open_camera()
+                    if cap is None:
+                        with self.lock:
+                            self.camera_ok = False
+                            self.message = "No camera found: check the privacy switch (C retries, M for mouse)"
+                        camera_retry_at = time.monotonic() + CAMERA_RETRY
+                        continue
+                    with self.lock:
+                        self.camera_ok = True
+                        self.message = ""
+                    black_since = None
+                    just_opened = True
+                    last_frame_at = time.monotonic()
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     if time.monotonic() - last_frame_at > CAMERA_TIMEOUT:
+                        # Reopen: a privacy switch or replug swaps the device.
                         self._camera_lost()
+                        _release(cap)
+                        cap = None
+                        camera_retry_at = time.monotonic() + CAMERA_RETRY
                     time.sleep(0.02)
                     continue
                 last_frame_at = time.monotonic()
+                if not _is_black(frame):
+                    black_since = None
+                elif black_since is None:
+                    # A camera that is black as soon as it opens already sat
+                    # through the warm-up, so report it without waiting.
+                    black_since = last_frame_at - (BLACK_TIMEOUT if just_opened else 0)
+                just_opened = False
+                black = (black_since is not None
+                         and last_frame_at - black_since >= BLACK_TIMEOUT)
                 with self.lock:
-                    if not self.camera_ok:  # camera came back
-                        self.camera_ok = True
+                    self.camera_ok = True
+                    if black:
+                        self.message = BLACK_MESSAGE
+                    elif self.message.startswith(("Tracking error", BLACK_MESSAGE)):
                         self.message = ""
-                    elif self.message.startswith("Tracking error"):
-                        self.message = ""
-                try:
-                    frame = cv2.resize(frame, (CAM_W, CAM_H))
-                except Exception:
-                    pass
+                frame = cv2.resize(_crop_16_9(frame), (CAM_W, CAM_H))
                 frame = cv2.flip(frame, 1)  # mirrored
                 if mode == "AI":
-                    if hands is None and time.time() >= hands_retry_at:
+                    if hands is None and time.monotonic() >= hands_retry_at:
                         try:
                             hands = self._init_hands()
                         except Exception:
                             hands = None
-                            hands_retry_at = time.time() + 2.0
+                            hands_retry_at = time.monotonic() + MODEL_RETRY
                     self._process_ai(frame, hands, ema)
                 else:
                     self._process_classic(frame, ema)
@@ -280,25 +365,28 @@ class Tracker:
                 hands.close()
         except Exception:
             pass
-        try:
-            if cap is not None:
-                cap.release()
-        except Exception:
-            pass
+        if cap is not None:
+            _release(cap)
 
     def _camera_lost(self):
         with self.lock:
             self.camera_ok = False
-            self.message = "Camera failed: no frames (press M for mouse)"
+            self.message = "Camera failed: no frames (C retries, M for mouse)"
             self.red_tip = self.blue_tip = None
             self.red_base = self.blue_base = None
             self.red_found = self.blue_found = False
             self.landmarks = []
             self.pip_frame = self.mask_frame = None
 
+    def _clear_hand_message(self):
+        """Drop hand-model status text without hiding a camera warning."""
+        with self.lock:
+            if self.message.startswith(("Downloading", "Hand tracking")):
+                self.message = ""
+
     def _init_hands(self):
         import mediapipe as mp
-        # Legacy Solutions API (mediapipe 0.10.x, Python 3.11).
+        # Legacy Solutions API, if an older mediapipe is installed.
         try:
             solutions = getattr(mp, "solutions", None)
             if solutions is not None:
@@ -309,20 +397,19 @@ class Tracker:
                     min_detection_confidence=0.5,
                     min_tracking_confidence=0.5,
                 )
-                with self.lock:
-                    self.message = ""
+                self._clear_hand_message()
                 return legacy
         except Exception:
             pass
-        # Tasks API (mediapipe >= 0.10.30, Python 3.13+). Needs the model bundle.
+        # Tasks API (mediapipe >= 0.10.30). Needs the model bundle.
         try:
             from mediapipe.tasks import python as mp_tasks
             from mediapipe.tasks.python import vision
             model = _find_hand_model()
             if model is None:
-                raise RuntimeError(
-                    "hand_landmarker.task not found — download it next to "
-                    "tracking.py (press M for mouse mode)")
+                with self.lock:
+                    self.message = "Downloading the hand model (8 MB, first run only)..."
+                model = _download_hand_model()
             base = mp_tasks.BaseOptions(model_asset_path=model)
             opts = vision.HandLandmarkerOptions(
                 base_options=base,
@@ -332,12 +419,11 @@ class Tracker:
                 min_hand_presence_confidence=0.5,
                 min_tracking_confidence=0.5)
             landmarker = vision.HandLandmarker.create_from_options(opts)
-            with self.lock:
-                self.message = ""
+            self._clear_hand_message()
             return _TasksHands(landmarker)
         except Exception as e:
             with self.lock:
-                self.message = "Hand tracking unavailable: %s (press M for mouse)" % e
+                self.message = "Hand tracking unavailable: %s (M for mouse)" % e
             raise
 
     def _smooth(self, ema, key, pt):

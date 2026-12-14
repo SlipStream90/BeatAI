@@ -23,8 +23,8 @@ Python 3.11 – 3.15 · pygame (pygame-ce on 3.14+) · opencv-contrib-python · 
 python -m pip install -r requirements.txt
 ```
 
-**Hand model (Python 3.13+ only).** Newer MediaPipe releases need the model bundle next to `tracking.py`
-(Python 3.11 / 3.12 use mediapipe 0.10.14, which ships with it built in):
+**Hand model.** MediaPipe needs a model bundle next to `tracking.py`. The game downloads it on first
+run (8 MB, checksum verified). To fetch it by hand, for example before an offline demo:
 
 ```bash
 curl -L -o hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
@@ -63,7 +63,7 @@ python test_core.py   # headless tests (no camera/window needed)
 
 ## Tracking modes
 
-- **AI** (default): MediaPipe Hands, 2 hands, `model_complexity=0`. Saber = wrist (landmark 0) → index fingertip (landmark 8), extended 1.5×, EMA-smoothed (α=0.5). Capture + tracking run in a background thread; the render loop never blocks.
+- **AI** (default): MediaPipe Hand Landmarker, 2 hands. Saber = wrist (landmark 0) → index fingertip (landmark 8), extended 1.5×, EMA-smoothed (α=0.5). Capture + tracking run in a background thread; the render loop never blocks.
 - **CLASSIC**: HSV colour-blob tracking (largest contour centroid = saber tip, one saber that cuts both colours). Tune the range on the calibration screen.
 - **MOUSE**: mouse drives a single saber that cuts both colours. Auto-engaged with an on-screen message if the camera fails.
 
@@ -92,6 +92,13 @@ test_core.py   beat-count (~120 ±10%), cache invalidation + 4 hand-written hit 
 songs/         drop .mp3/.wav here
 ```
 
+## Camera not working?
+
+- **"Camera image is black"**: open the lens cover, or turn the laptop's camera privacy switch back on.
+  Some laptops (Lenovo, for one) swap in a blank stand-in camera while the switch is off.
+- **"No camera found"**: close other apps using the webcam, check *Windows Settings → Privacy & security →
+  Camera*, then press **C**.
+
 ## Robustness
 
-Camera/tracking wrapped in try/except with mouse auto-fallback · no network calls at runtime · clean shutdown on ESC.
+Camera/tracking wrapped in try/except with mouse auto-fallback · the only network call is the one-time hand-model download · clean shutdown on ESC.

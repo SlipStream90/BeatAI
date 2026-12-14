@@ -14,6 +14,7 @@ results.csv
 
 # Downloaded model bundle (see README)
 hand_landmarker.task
+hand_landmarker.task.part
 
 # OS / editors
 .DS_Store

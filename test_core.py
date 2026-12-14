@@ -7,6 +7,9 @@ Run:  python test_core.py
 """
 import os
 import sys
+import time
+
+import numpy as np
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -15,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import core
 import beats
+import tracking
 
 TMP_WAV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "songs", "_test_click.wav")
 RECT = (100, 100, 80, 80)  # x, y, w, h -> covers (100..180, 100..180)
@@ -104,6 +108,77 @@ def test_scoring_helpers():
     print("PASS scoring helpers (multiplier / windows)")
 
 
+class _FakeCap:
+    def __init__(self, level):
+        self.level = level  # None = opens but never delivers a frame
+
+    def isOpened(self):
+        return True
+
+    def read(self):
+        if self.level is None:
+            return False, None
+        return True, np.full((480, 640, 3), self.level, np.uint8)
+
+    def release(self):
+        pass
+
+
+def test_camera_selection():
+    import cv2
+    real_capture, real_warmup = cv2.VideoCapture, tracking.WARMUP_TIMEOUT
+    tracking.WARMUP_TIMEOUT = 0.1
+    try:
+        def opened(levels):
+            """levels: brightness per index; the same for every backend."""
+            cv2.VideoCapture = lambda i, b: _FakeCap(levels.get(i))
+            return tracking._open_camera()
+
+        assert opened({0: 0, 1: 120}).level == 120, "a picture beats black frames"
+        assert opened({0: 0}).level == 0, "black frames still count as a camera"
+        assert opened({}) is None, "no frames at all means no camera"
+    finally:
+        cv2.VideoCapture, tracking.WARMUP_TIMEOUT = real_capture, real_warmup
+    for shape in ((480, 640), (720, 1280), (600, 800), (360, 960)):
+        h, w = tracking._crop_16_9(np.zeros(shape + (3,), np.uint8)).shape[:2]
+        assert abs(w / h - 16 / 9) < 0.01, "crop of %s gave %dx%d" % (shape, w, h)
+    print("PASS camera selection (black / missing) and 16:9 crop")
+
+
+def _wait_for(condition, secs=5.0):
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        if condition():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_camera_reconnect():
+    """Black feed is reported; a vanished camera is reopened when it returns."""
+    cam = _FakeCap(0)
+    saved = tracking._open_camera, tracking.CAMERA_TIMEOUT, tracking.CAMERA_RETRY, tracking.BLACK_TIMEOUT
+    tracking._open_camera = lambda: None if cam.level is None else cam
+    tracking.CAMERA_TIMEOUT = tracking.CAMERA_RETRY = tracking.BLACK_TIMEOUT = 0.1
+    tracker = tracking.Tracker("CLASSIC")  # no hand model needed
+    try:
+        tracker.start()
+        state = tracker.get_state
+        assert _wait_for(lambda: state()["message"] == tracking.BLACK_MESSAGE), "black feed not reported"
+        cam.level = 120
+        assert _wait_for(lambda: state()["message"] == ""), "black warning not cleared"
+        cam.level = None
+        assert _wait_for(lambda: state()["message"].startswith("No camera")), "lost camera not noticed"
+        assert not state()["camera_ok"]
+        cam.level = 120
+        assert _wait_for(lambda: state()["camera_ok"]), "camera not reopened"
+    finally:
+        tracker.stop()
+        (tracking._open_camera, tracking.CAMERA_TIMEOUT,
+         tracking.CAMERA_RETRY, tracking.BLACK_TIMEOUT) = saved
+    print("PASS camera black warning and reconnect")
+
+
 if __name__ == "__main__":
     test_beat_detection()
     test_stale_cache_ignored()
@@ -112,4 +187,6 @@ if __name__ == "__main__":
     test_wrong_direction()
     test_wrong_colour()
     test_scoring_helpers()
+    test_camera_selection()
+    test_camera_reconnect()
     print("ALL TESTS PASSED")
